@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>PhoneHUD</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:#66f7ff;font-family:monospace}
+body{touch-action:none}
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+#hud{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#start{position:fixed;inset:0;z-index:5;display:grid;place-items:center;background:#000}
+.panel{width:min(88vw,430px);padding:28px;border:1px solid #66f7ff;background:rgba(0,0,0,.82);box-shadow:0 0 30px rgba(102,247,255,.18)}
+.title{font-size:30px;letter-spacing:5px}.sub{margin-top:8px;font-size:11px;letter-spacing:2px;opacity:.7}
+button{margin-top:28px;width:100%;padding:16px;background:rgba(102,247,255,.08);border:1px solid #66f7ff;color:#66f7ff;font:inherit;letter-spacing:3px}
+button:active{background:rgba(102,247,255,.2)}
+#status{margin-top:14px;font-size:11px;opacity:.65;line-height:1.5}
+#error{display:none;position:fixed;left:12px;right:12px;bottom:12px;z-index:10;padding:10px;background:rgba(0,0,0,.8);color:#ff7777;font-size:12px}
+</style>
+</head>
+<body>
+
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="hud"></canvas>
+
+<div id="start">
+  <div class="panel">
+    <div class="title">PHONE HUD</div>
+    <div class="sub">VIDEO PASSTHROUGH // MOTION SYSTEM</div>
+    <button id="go">INITIALIZE</button>
+    <div id="status">Camera and motion permissions will be requested.</div>
+  </div>
+</div>
+
+<div id="error"></div>
+
+<script>
+'use strict';
+
+const video = document.getElementById('cam');
+const canvas = document.getElementById('hud');
+const ctx = canvas.getContext('2d', {alpha:true});
+const start = document.getElementById('start');
+const go = document.getElementById('go');
+const status = document.getElementById('status');
+const errorBox = document.getElementById('error');
+
+let W=0,H=0,DPR=1;
+let heading=0,pitch=0,roll=0;
+let lastFrame=performance.now(),fps=60;
+
+function resize(){
+  DPR=Math.min(window.devicePixelRatio||1,2);
+  W=innerWidth; H=innerHeight;
+  canvas.width=Math.round(W*DPR);
+  canvas.height=Math.round(H*DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener('resize',resize,{passive:true});
+resize();
+
+/* -------- MOTION -------- */
+
+function onOrientation(e){
+  if(typeof e.alpha === 'number') heading=e.alpha;
+  if(typeof e.beta === 'number') pitch=e.beta;
+  if(typeof e.gamma === 'number') roll=e.gamma;
+}
+
+async function enableMotion(){
+  if(typeof DeviceOrientationEvent === 'undefined'){
+    status.textContent='Camera available. This browser has no orientation sensor API.';
+    return;
+  }
+
+  if(typeof DeviceOrientationEvent.requestPermission === 'function'){
+    const permission=await DeviceOrientationEvent.requestPermission();
+    if(permission!=='granted') throw new Error('Motion permission was denied.');
+  }
+
+  addEventListener('deviceorientation',onOrientation,true);
+}
+
+/* -------- CAMERA -------- */
+
+async function enableCamera(){
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    throw new Error('Camera API unavailable. Open this page through HTTPS in a modern browser.');
+  }
+
+  const stream=await navigator.mediaDevices.getUserMedia({
+    audio:false,
+    video:{
+      facingMode:{ideal:'environment'},
+      width:{ideal:1920},
+      height:{ideal:1080},
+      frameRate:{ideal:60,max:60}
+    }
+  });
+
+  video.srcObject=stream;
+  await video.play();
+}
+
+/* -------- START -------- */
+
+go.onclick=async()=>{
+  go.disabled=true;
+  status.textContent='Starting camera...';
+
+  try{
+    await enableCamera();
+
+    status.textContent='Enabling motion tracking...';
+    try{
+      await enableMotion();
+    }catch(e){
+      status.textContent='Camera active. Motion permission unavailable.';
+    }
+
+    try{
+      await document.documentElement.requestFullscreen();
+    }catch(_){}
+
+    start.style.display='none';
+
+  }catch(e){
+    errorBox.textContent=e.message || String(e);
+    errorBox.style.display='block';
+    go.disabled=false;
+    status.textContent='Initialization failed.';
+  }
+};
+
+/* -------- HUD DRAWING -------- */
+
+function text(str,x,y,size=13,align='left',alpha=1){
+  ctx.save();
+  ctx.globalAlpha=alpha;
+  ctx.fillStyle='#66f7ff';
+  ctx.font=size+'px monospace';
+  ctx.textAlign=align;
+  ctx.textBaseline='middle';
+  ctx.fillText(str,x,y);
+  ctx.restore();
+}
+
+function line(x1,y1,x2,y2,alpha=.9,width=2){
+  ctx.save();
+  ctx.globalAlpha=alpha;
+  ctx.strokeStyle='#66f7ff';
+  ctx.lineWidth=width;
+  ctx.beginPath();
+  ctx.moveTo(x1,y1);
+  ctx.lineTo(x2,y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function bracket(x,y,size,dx,dy){
+  line(x,y,x+dx*size,y);
+  line(x,y,x,y+dy*size);
+}
+
+function draw(t){
+  const dt=Math.max(1,t-lastFrame);
+  lastFrame=t;
+  fps=fps*.92+(1000/dt)*.08;
+
+  ctx.clearRect(0,0,W,H);
+
+  const cx=W/2,cy=H/2;
+  const S=Math.min(W,H);
+  const r=S*.075;
+
+  /* Main targeting reticle */
+  ctx.save();
+  ctx.strokeStyle='#66f7ff';
+  ctx.lineWidth=2;
+  ctx.beginPath();
+  ctx.arc(cx,cy,r,0,Math.PI*2);
+  ctx.stroke();
+  ctx.restore();
+
+  line(cx-r*1.8,cy,cx-r*.55,cy);
+  line(cx+r*.55,cy,cx+r*1.8,cy);
+  line(cx,cy-r*1.8,cx,cy-r*.55);
+  line(cx,cy+r*.55,cx,cy+r*1.8);
+
+  ctx.fillStyle='#66f7ff';
+  ctx.fillRect(cx-2,cy-2,4,4);
+
+  /* Corner brackets */
+  const m=26;
+  const q=Math.min(55,W*.12);
+  bracket(m,m,q,1,1);
+  bracket(W-m,m,q,-1,1);
+  bracket(m,H-m,q,1,-1);
+  bracket(W-m,H-m,q,-1,-1);
+
+  /* Top information */
+  text('SYSTEM ONLINE',m+8,m+22);
+  text('CAM 01',W-m-8,m+22,13,'right');
+
+  /* Compass */
+  const h=((heading%360)+360)%360;
+  const dirs=['N','NE','E','SE','S','SW','W','NW'];
+  const dir=dirs[Math.round(h/45)%8];
+
+  text(dir,cx,58,22,'center');
+  text(String(Math.round(h)).padStart(3,'0')+'°',cx,80,13,'center',.75);
+
+  /* Artificial horizon */
+  const horizon=cy+(pitch-90)*2.2;
+  line(cx-S*.24,horizon,cx-S*.07,horizon,.55,1);
+  line(cx+S*.07,horizon,cx+S*.24,horizon,.55,1);
+
+  /* Motion data */
+  text('PITCH '+Math.round(pitch-90)+'°',m,H-m-38);
+  text('ROLL  '+Math.round(roll)+'°',W-m,H-m-38,13,'right');
+
+  /* Bottom information */
+  text('FPS '+Math.round(fps),m,H-m-16,11,'left',.55);
+  text('VIDEO PASSTHROUGH',W/2,H-18,11,'center',.65);
+
+  requestAnimationFrame(draw);
+}
+
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
